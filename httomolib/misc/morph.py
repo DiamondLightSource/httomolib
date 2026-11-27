@@ -20,29 +20,22 @@
 # ---------------------------------------------------------------------------
 """Module for data type morphing functions"""
 
-import numpy as xp
-
-cupy_run = False
-
-try:
-    import cupy as cp
-
-    try:
-        cp.cuda.Device(0).compute_capability
-        cupy_run = True
-
-    except cp.cuda.runtime.CUDARuntimeError:
-        import numpy as np
-except ImportError:
-    import numpy as np
-
 from typing import Literal
 
+import numpy as xp
 from httomolib.misc.utils import (
     __check_variable_type,
     __check_if_data_3D_array,
     __check_if_data_correct_type,
 )
+
+# Array dispatch does not require selecting a CUDA device during CPU imports.
+try:
+    import cupy as cp
+except ImportError:
+    cp = None
+cupy_run = cp is not None
+
 
 __all__ = [
     "data_reducer",
@@ -75,8 +68,7 @@ def data_reducer(
     ----------
         xp.ndarray: data reduced 3d array where the reduced dimension is equal to one.
     """
-    if cupy_run:
-        xp = cp.get_array_module(data)
+    backend = cp.get_array_module(data) if cupy_run else xp
 
     ### Data and parameters checks ###
     methods_name = "data_reducer"
@@ -89,51 +81,8 @@ def data_reducer(
     __check_variable_type(axis, [int], "axis", [0, 1, 2], methods_name)
     __check_variable_type(method, [str], "method", ["mean", "median"], methods_name)
     ###################################
-    N, M, Z = data.shape
-
-    if axis == 0:
-        if cupy_run:
-            reduced_data = xp.empty((1, M, Z), dtype=xp.float32)
-        else:
-            reduced_data = np.empty((1, M, Z), dtype=np.float32)
-        if method == "mean":
-            if cupy_run:
-                xp.mean(data, axis=axis, dtype=xp.float32, out=reduced_data[0, :, :])
-            else:
-                np.mean(data, axis=axis, dtype=np.float32, out=reduced_data[0, :, :])
-        else:
-            if cupy_run:
-                xp.median(data, axis=axis, out=reduced_data[0, :, :])
-            else:
-                np.median(data, axis=axis, out=reduced_data[0, :, :])
-    if axis == 1:
-        if cupy_run:
-            reduced_data = xp.empty((N, 1, Z), dtype=xp.float32)
-        else:
-            reduced_data = np.empty((N, 1, Z), dtype=np.float32)
-        if method == "mean":
-            if cupy_run:
-                xp.mean(data, axis=axis, dtype=xp.float32, out=reduced_data[:, 0, :])
-            else:
-                np.mean(data, axis=axis, dtype=np.float32, out=reduced_data[:, 0, :])
-        else:
-            if cupy_run:
-                xp.median(data, axis=axis, out=reduced_data[:, 0, :])
-            else:
-                np.median(data, axis=axis, out=reduced_data[:, 0, :])
-    if axis == 2:
-        if cupy_run:
-            reduced_data = xp.empty((N, M, 1), dtype=xp.float32)
-        else:
-            reduced_data = np.empty((N, M, 1), dtype=np.float32)
-        if method == "mean":
-            if cupy_run:
-                xp.mean(data, axis=axis, dtype=xp.float32, out=reduced_data[:, :, 0])
-            else:
-                np.mean(data, axis=axis, dtype=np.float32, out=reduced_data[:, :, 0])
-        else:
-            if cupy_run:
-                xp.median(data, axis=axis, out=reduced_data[:, :, 0])
-            else:
-                np.median(data, axis=axis, out=reduced_data[:, :, 0])
-    return reduced_data
+    if method == "mean":
+        return backend.mean(data, axis=axis, dtype=backend.float32, keepdims=True)
+    return backend.ascontiguousarray(
+        backend.median(data, axis=axis, keepdims=True), dtype=backend.float32
+    )

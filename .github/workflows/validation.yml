@@ -1,0 +1,57 @@
+name: CPU validation notebooks
+
+on:
+  pull_request:
+    paths:
+      - httomolib/**
+      - docs/source/validation/**
+      - docs/source/scripts/**
+      - tests/test_data/**
+      - pyproject.toml
+      - setup.py
+      - .github/workflows/validation.yml
+  push:
+    branches: [main]
+    paths:
+      - httomolib/**
+      - docs/source/validation/**
+      - docs/source/scripts/**
+      - tests/test_data/**
+      - pyproject.toml
+      - setup.py
+      - .github/workflows/validation.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  notebooks:
+    name: Execute CPU validation examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: "2"
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install CPU library and notebook tools
+        run: python -m pip install -e '.[validation]'
+      - name: Execute validation notebooks
+        run: python -m pytest --nbmake --nbmake-timeout=600 --overwrite docs/source/validation --junitxml=validation-results.xml -o addopts="-ra --tb=short"
+      - name: Save validation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-validation-results
+          path: |
+            validation-results.xml
+            docs/source/validation/**/*.ipynb
+          if-no-files-found: error

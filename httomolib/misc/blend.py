@@ -94,6 +94,9 @@ def seam_blend_stitched_data(
         err_str = f"Seam index '{seam_index}' cannot be negative or larger than the horizontal dimension of the data '{detX}'. Check 'shift_seam_index'."
         raise ValueError(err_str)
 
+    __check_variable_type(overlap, [int], "overlap", [], methods_name)
+    if overlap < 0 or overlap > min(seam_index, detX - seam_index):
+        raise ValueError("overlap must fit on both sides of the seam")
     ramp = np.linspace(0, 1, overlap)
 
     blended_data = np.empty((angles_dim, detY, detX - overlap), dtype=data.dtype)

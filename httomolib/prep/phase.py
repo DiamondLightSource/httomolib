@@ -20,198 +20,147 @@
 # ---------------------------------------------------------------------------
 """Modules for phase retrieval and phase-contrast enhancement"""
 
-from typing import Tuple
+import math
+from numbers import Real
+from typing import Literal, Optional, Union
+
 import numpy as np
-from scipy.fft import fft, fft2, ifft2, fftshift
+from scipy.fft import fft2, fftshift, ifft2, next_fast_len
 
-__all__ = [
-    "paganin_filter",
-]
-
-# Define constants used in phase retrieval method
-BOLTZMANN_CONSTANT = 1.3806488e-16  # [erg/k]
-SPEED_OF_LIGHT = 299792458e2  # [cm/s]
-PI = 3.14159265359
-PLANCK_CONSTANT = 6.58211928e-19  # [keV*s]
+__all__ = ["paganin_filter"]
 
 
-## %%%%%%%%%%%%%%%%%%%%% Retrieve phase / Paganin %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%  ##
-# Adaptation with some corrections of retrieve_phase (Paganin filter) from TomoPy
 def paganin_filter(
-    tomo: np.ndarray,
-    pixel_size: float = 1e-4,
-    dist: float = 50.0,
-    energy: float = 53.0,
-    alpha: float = 1e-3,
+    data: np.ndarray,
+    pixel_size: Union[float, int] = 1.28,
+    distance: Union[float, int] = 1.0,
+    energy: Union[float, int] = 53.0,
+    ratio_delta_beta: Union[float, int] = 250,
+    calculate_padding_value_method: Literal[
+        "next_power_of_2", "next_fast_length", "use_pad_x_y"
+    ] = "next_power_of_2",
+    pad_x_y: Optional[list] = None,
 ) -> np.ndarray:
-    """
-    Perform single-material phase retrieval from flats/darks corrected tomographic measurements.
+    """Retrieve single-material phase from corrected transmission projections.
 
     Parameters
     ----------
-    tomo : np.ndarray
-        3D array of f/d corrected tomographic projections.
-    pixel_size : float, optional
-        Detector pixel size in cm.
-    dist : float, optional
-        Propagation distance of the wavefront in cm.
-    energy : float, optional
-        Energy of incident wave in keV.
-    alpha : float, optional
-        Regularization parameter, the ratio of delta/beta. Larger values lead to more smoothing.
+    data : numpy.ndarray
+        Nonempty finite float32 or uint16 projection stack, in (views, rows,
+        columns) order. Use dark/flat-corrected transmission values before -log.
+        Inputs are unchanged.
+    pixel_size : float or int
+        Positive detector pixel size in microns, default 1.28.
+    distance : float or int
+        Nonnegative sample-to-detector distance in metres, default 1.
+    energy : float or int
+        Positive beam energy in keV, default 53.
+    ratio_delta_beta : float or int
+        Nonnegative delta/beta material ratio, default 250.
+    calculate_padding_value_method : str
+        'next_power_of_2' (default), 'next_fast_length', or 'use_pad_x_y'.
+        Edges are padded before Fourier filtering and cropped afterwards.
+    pad_x_y : list of int, optional
+        Nonnegative per-side [horizontal, vertical] pixel padding. Required only
+        for 'use_pad_x_y'. Padded detector dimensions must be at least two.
 
     Returns
     -------
-    np.ndarray
-        The 3D array of Paganin phase-filtered projection images.
+    numpy.ndarray
+        C-contiguous float32 phase-retrieved projections, including -log.
+
+    Notes
+    -----
+    Pixel size is in microns, propagation distance in metres and energy in keV.
+    The result includes the negative logarithm. No clipping is applied before
+    -log; nonpositive filtered values can produce nonfinite output.
     """
-
-    # Check the input data is valid
-    if tomo.ndim != 3:
-        raise ValueError(
-            f"Invalid number of dimensions in data: {tomo.ndim},"
-            " please provide a stack of 2D projections."
-        )
-
-    dz_orig, dy_orig, dx_orig = np.shape(tomo)
-
-    # Perform padding to the power of 2 as FFT is O(n*log(n)) complexity
-    # NOTE: Need to convert to float32 as FFT produces complex128 array from uint16
-    # TODO: adding other options of padding?
-    padded_tomo, pad_tup = _pad_projections_to_second_power(np.float32(tomo))
-
-    dz, dy, dx = np.shape(padded_tomo)
-
-    # 3D FFT of tomo data
-    fft_tomo = fft2(padded_tomo, axes=(-2, -1), overwrite_x=True)
-
-    # Compute the reciprocal grid.
-    w2 = _reciprocal_grid(pixel_size, (dy, dx))
-
-    # Build filter in the Fourier space.
-    phase_filter = fftshift(_paganin_filter_factor(energy, dist, alpha, w2))
-    phase_filter = phase_filter / phase_filter.max()  # normalisation
-
-    # Apply filter and take inverse FFT
-    ifft_filtered_tomo = (
-        ifft2(phase_filter * fft_tomo, axes=(-2, -1), overwrite_x=True)
-    ).real
-
-    # slicing indices for cropping
-    slc_indices = (
-        slice(pad_tup[0][0], pad_tup[0][0] + dz_orig, 1),
-        slice(pad_tup[1][0], pad_tup[1][0] + dy_orig, 1),
-        slice(pad_tup[2][0], pad_tup[2][0] + dx_orig, 1),
+    if not isinstance(data, np.ndarray):
+        raise TypeError("data must be a NumPy array")
+    if data.ndim != 3 or data.size == 0:
+        raise ValueError("data must be a nonempty 3D projection stack")
+    if data.dtype not in (np.dtype("float32"), np.dtype("uint16")):
+        raise ValueError("data must have float32 or uint16 dtype")
+    if not np.isfinite(data).all():
+        raise ValueError("data must contain finite projection values")
+    for name, value in (
+        ("pixel_size", pixel_size),
+        ("distance", distance),
+        ("energy", energy),
+        ("ratio_delta_beta", ratio_delta_beta),
+    ):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+            raise ValueError(f"{name} must be a finite real number")
+        if not np.isfinite(value) or (
+            value < 0 if name in ("distance", "ratio_delta_beta") else value <= 0
+        ):
+            raise ValueError(f"{name} has an invalid physical value")
+    pixel_size, distance, energy, ratio_delta_beta = map(
+        float, (pixel_size, distance, energy, ratio_delta_beta)
     )
-
-    # crop the padded filtered data:
-    tomo = ifft_filtered_tomo[slc_indices]
-
-    # taking the negative log
-    # tomo = -np.log(tomo)/(4*PI/_wavelength(energy))
-    # as implemented in TomoPy (no scaling)
-    return -np.log(tomo)
-
-
-def _shift_bit_length(x):
-    return 1 << (x - 1).bit_length()
-
-
-def _pad_projections_to_second_power(tomo: np.ndarray) -> tuple[np.ndarray, tuple]:
-    """
-    Performs padding of each projection to the next power of 2.
-    If the shape is not even we also care of that before padding.
-
-    Parameters
-    ----------
-    tomo : cp.ndarray
-        3d projection data
-
-    Returns
-    -------
-    ndarray: padded 3d projection data
-    tuple: a tuple with padding dimensions
-    """
-    full_shape_tomo = np.shape(tomo)
-
-    pad_tup = []
-    for index, element in enumerate(full_shape_tomo):
-        if index == 0:
-            pad_width = (0, 0)  # do not pad the slicing dim
-        else:
-            diff = _shift_bit_length(element + 1) - element
-            if element % 2 == 0:
-                pad_width = diff // 2
-                pad_width = (pad_width, pad_width)
-            else:
-                # need an uneven padding for odd-number lengths
-                left_pad = diff // 2
-                right_pad = diff - left_pad
-                pad_width = (left_pad, right_pad)
-
-        pad_tup.append(pad_width)
-
-    padded_tomo = np.pad(tomo, tuple(pad_tup), "edge")
-
-    return padded_tomo, pad_tup
+    pad = _calculate_pad_size(data.shape, calculate_padding_value_method, pad_x_y)
+    padded = np.pad(data, tuple(pad), mode="edge").astype(np.complex64)
+    rows, columns = padded.shape[-2:]
+    if min(rows, columns) < 2:
+        raise ValueError("padded detector dimensions must be at least two")
+    spectrum = fft2(padded, axes=(-2, -1), overwrite_x=True)
+    coefficient = _calculate_alpha(energy, distance / 1e-6, ratio_delta_beta)
+    row_coord = _reciprocal_coord(pixel_size, rows)
+    col_coord = _reciprocal_coord(pixel_size, columns)
+    phase_filter = fftshift(
+        1.0 / (1.0 + coefficient * np.add.outer(row_coord**2, col_coord**2))
+    )
+    phase_filter /= phase_filter.max()
+    spectrum *= phase_filter
+    filtered = ifft2(spectrum, axes=(-2, -1), overwrite_x=True).real
+    cropped = filtered[
+        tuple(
+            slice(before, before + size) for (before, _), size in zip(pad, data.shape)
+        )
+    ]
+    return np.ascontiguousarray(-np.log(cropped), dtype=np.float32)
 
 
-def _wavelength(energy):
-    return 2 * PI * PLANCK_CONSTANT * SPEED_OF_LIGHT / energy
+def _calculate_alpha(energy, distance_micron, ratio_delta_beta):
+    return (
+        _wavelength_micron(energy) * distance_micron / (4 * math.pi)
+    ) * ratio_delta_beta
 
 
-def _paganin_filter_factor(energy, dist, alpha, w2):
-    # Alpha represents the ratio of delta/beta.
-    # return 1 / (1 + (dist * alpha * _wavelength(energy) * w2/(4*PI)))
-    # as implemented in TomoPy
-    return 1 / (_wavelength(energy) * dist * w2 / (4 * PI) + alpha)
-
-
-def _reciprocal_grid(pixel_size, shape_proj):
-    """
-    Calculate 2d reciprocal grid.
-
-    Parameters
-    ----------
-    pixel_size : float
-        Detector pixel size in cm.
-    shape_proj : tuple
-        Sizes of the reciprocal grid along x and y axes.
-
-    Returns
-    -------
-    ndarray
-        Grid coordinates.
-    """
-    # Sampling in reciprocal space.
-    indx = _reciprocal_coord(pixel_size, shape_proj[0])
-    indy = _reciprocal_coord(pixel_size, shape_proj[1])
-    np.square(indx, out=indx)
-    np.square(indy, out=indy)
-    return np.add.outer(indx, indy)
+def _wavelength_micron(energy):
+    return 2 * math.pi * 6.58211928e-19 * (299792458e2 * 10000.0) / energy
 
 
 def _reciprocal_coord(pixel_size, num_grid):
-    """
-    Calculate reciprocal grid coordinates for a given pixel size
-    and discretization.
-
-    Parameters
-    ----------
-    pixel_size : float
-        Detector pixel size in cm.
-    num_grid : int
-        Size of the reciprocal grid.
-
-    Returns
-    -------
-    ndarray
-        Grid coordinates.
-    """
     n = num_grid - 1
-    rc = np.arange(-n, num_grid, 2, dtype=np.float32)
-    rc *= 2 * PI / (n * pixel_size)
-    return rc
+    coord = np.arange(-n, num_grid, 2, dtype=np.float32)
+    coord *= 2 * math.pi / (n * pixel_size)
+    return coord
 
 
-## %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% ##
+def _calculate_pad_size(shape, method, pad_x_y):
+    if method not in ("next_power_of_2", "next_fast_length", "use_pad_x_y"):
+        raise ValueError("Unexpected calculate_padding_value_method")
+    if method != "use_pad_x_y" and pad_x_y is not None:
+        raise ValueError("pad_x_y requires use_pad_x_y")
+    if method == "use_pad_x_y":
+        if (
+            not isinstance(pad_x_y, list)
+            or len(pad_x_y) != 2
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in pad_x_y
+            )
+        ):
+            raise ValueError("pad_x_y must be a list of two nonnegative integers")
+    result = [(0, 0)]
+    for axis, size in enumerate(shape[1:], start=1):
+        if method == "next_power_of_2":
+            padded_size = 1 << size.bit_length()
+        elif method == "next_fast_length":
+            padded_size = next_fast_len(size)
+        else:
+            padded_size = size + 2 * pad_x_y[2 - axis]
+        difference = padded_size - size
+        result.append((difference // 2, difference - difference // 2))
+    return result

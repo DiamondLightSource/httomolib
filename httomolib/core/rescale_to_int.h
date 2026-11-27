@@ -1,20 +1,23 @@
-#include <math.h>
-#include <stdlib.h>
-#include <memory.h>
-#include <stdio.h>
-#include "omp.h"
+/* Copyright 2026 Diamond Light Source Ltd. SPDX-License-Identifier: Apache-2.0 */
+#ifndef HTTOMOLIB_RESCALE_TO_INT_H
+#define HTTOMOLIB_RESCALE_TO_INT_H
+#include <stddef.h>
 
-#pragma once
-
-#ifdef WIN32
-#    define DLL __declspec(dllexport)
+#ifdef _WIN32
+#define HTTOMOLIB_RESCALE_API __declspec(dllexport)
 #else
-#    define DLL
+#define HTTOMOLIB_RESCALE_API
 #endif
 
-DLL int
-rescale_float_to_int8(float* Input, unsigned char* Output, float input_min, float input_max, float factor, size_t total_elements);
-DLL int
-rescale_float_to_int16(float* Input, unsigned short* Output, float input_min, float input_max, float factor, size_t total_elements);
-DLL int
-rescale_float_to_int32(float* Input, unsigned int* Output, float input_min, float input_max, float factor, size_t total_elements);
+/* Non-overlapping contiguous buffers; finite ordered input bounds, nonnegative
+ * factor (positive infinity selects overflow-safe scaling). Returns zero. */
+HTTOMOLIB_RESCALE_API int rescale_float_to_int8(
+    const float *input, unsigned char *output, float input_min, float input_max,
+    float factor, size_t total_elements);
+HTTOMOLIB_RESCALE_API int rescale_float_to_int16(
+    const float *input, unsigned short *output, float input_min, float input_max,
+    float factor, size_t total_elements);
+HTTOMOLIB_RESCALE_API int rescale_float_to_int32(
+    const float *input, unsigned int *output, float input_min, float input_max,
+    float factor, size_t total_elements);
+#endif

@@ -21,7 +21,8 @@
 """Module for data rescaling."""
 
 import numpy as np
-from typing import Literal, Optional, Tuple, Union
+from numbers import Real
+from typing import Literal, Optional, Tuple
 
 from httomolib.core.modules import (
     rescale_to_int_8bit_C,
@@ -55,10 +56,13 @@ def rescale_to_int(
     Parameters
     ----------
     data : np.ndarray
-        Input data as a 3D numpy array (float32 data type)
+        Nonempty 3D float32 NumPy array. Strided and read-only arrays are
+        supported. NaNs and infinities are treated as zero for statistics and
+        scaling; the input is unchanged.
     perc_range_min: float, int
         The lower cutoff point in the input data, in percent of the data range (defaults to 0).
-        The lower bound is computed as min + perc_range_min/100*(max-min)
+        The lower bound is computed as min + perc_range_min/100*(max-min).
+        Both cutoffs must be finite and satisfy 0 <= minimum <= maximum <= 100.
     perc_range_max: float, int
         The upper cutoff point in the input data, in percent of the data range (defaults to 100).
         The upper bound is computed as min + perc_range_max/100*(max-min)
@@ -71,16 +75,24 @@ def rescale_to_int(
     glob_stats: tuple, optional
         Global statistics of the full dataset (beyond the data passed into this call).
         It's a tuple with (min, max, sum, num_items). If not given, the min/max is
-        computed from the given data.
+        computed from the cleaned data. Supply four entries with finite numeric
+        minimum and maximum, ordered minimum <= maximum. Bounds must be
+        representable in float32.
 
     Returns
     -------
     np.ndarray
-        The original data, clipped to the range specified with the perc_range_min and
-        perc_range_max, and scaled to the full range of the output integer type
+        New C-contiguous uint8, uint16 or uint32 array. Values are clipped to
+        the requested intensity range, scaled, truncated and saturated safely
+        to the integer range. Equal cutoffs produce zeros. The C/OpenMP loop
+        releases the GIL. Ordinary scaling uses float32 arithmetic (uint32
+        therefore has float32 quantisation); extreme ranges use a double
+        intermediate to avoid overflow.
     """
     ### Data and parameters checks ###
     methods_name = "rescale_to_int"
+    if not isinstance(data, np.ndarray):
+        raise TypeError("data must be a NumPy array")
     __check_if_data_3D_array(data, methods_name)
     __check_if_data_correct_type(
         data, accepted_type=["float32"], methods_name=methods_name
@@ -89,52 +101,55 @@ def rescale_to_int(
         perc_range_min, [float, int], "perc_range_min", [], methods_name
     )
     __check_variable_type(
-        perc_range_max, [float, int], "perc_range_min", [], methods_name
+        perc_range_max, [float, int], "perc_range_max", [], methods_name
     )
     __check_variable_type(bits, [int], "bits", [8, 16, 32], methods_name)
     __check_variable_type(
         glob_stats, [tuple, type(None)], "glob_stats", [], methods_name
     )
-    ###################################
+    if not (
+        np.isfinite(perc_range_min)
+        and np.isfinite(perc_range_max)
+        and 0 <= perc_range_min <= perc_range_max <= 100
+    ):
+        raise ValueError("percent ranges must satisfy 0 <= minimum <= maximum <= 100")
 
-    if bits == 8:
-        output_dtype: Union[type[np.uint8], type[np.uint16], type[np.uint32]] = np.uint8
-    elif bits == 16:
-        output_dtype = np.uint16
-    else:
-        output_dtype = np.uint32
-
-    # get the min and max integer values of the output type
-    output_min = np.iinfo(output_dtype).min
+    perc_range_min, perc_range_max = float(perc_range_min), float(perc_range_max)
+    output_dtype = {8: np.uint8, 16: np.uint16, 32: np.uint32}[bits]
     output_max = np.iinfo(output_dtype).max
-
-    if not isinstance(glob_stats, tuple):
-        min_value = float(np.min(data))
-        max_value = float(np.max(data))
+    if glob_stats is None:
+        # Match the GPU policy, allocating a clean buffer only when necessary.
+        stats_data = data
+        if not np.isfinite(data).all():
+            stats_data = np.nan_to_num(data, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
+        min_value, max_value = float(np.min(stats_data)), float(np.max(stats_data))
     else:
-        min_value = glob_stats[0]
-        max_value = glob_stats[1]
-
-    range_intensity = max_value - min_value
-    input_min = (perc_range_min * (range_intensity) / 100) + min_value
-    input_max = (perc_range_max * (range_intensity) / 100) + min_value
-
-    factor = np.float32(1.0)
-    if (input_max - input_min) != 0.0:
-        factor = np.float32((output_max - output_min) / (input_max - input_min))
-
-    if input_max == pow(2, 32):
-        input_max -= 1
-
-    if bits == 8:
-        return rescale_to_int_8bit_C(
-            np.asarray(data, order="C"), input_min, input_max, factor
-        )
-    elif bits == 16:
-        return rescale_to_int_16bit_C(
-            np.asarray(data, order="C"), input_min, input_max, factor
-        )
-    else:
-        return rescale_to_int_32bit_C(
-            np.asarray(data, order="C"), input_min, input_max, factor
-        )
+        if len(glob_stats) != 4 or any(
+            isinstance(bound, (bool, np.bool_))
+            or not isinstance(bound, Real)
+            or not np.isfinite(bound)
+            for bound in glob_stats[:2]
+        ):
+            raise ValueError(
+                "glob_stats must contain four entries with finite numeric min/max bounds"
+            )
+        min_value, max_value = float(glob_stats[0]), float(glob_stats[1])
+        if min_value > max_value:
+            raise ValueError("glob_stats minimum must not exceed its maximum")
+    if max(abs(min_value), abs(max_value)) > float(np.finfo(np.float32).max):
+        raise ValueError("global bounds must be representable in float32")
+    span = max_value - min_value
+    input_min = np.float32(min_value + perc_range_min / 100 * span)
+    input_max = np.float32(min_value + perc_range_max / 100 * span)
+    width = float(input_max) - float(input_min)
+    # A factor too large for float32 is handled by the C kernel's double path.
+    with np.errstate(over="ignore"):
+        factor = np.float32(output_max / width) if width else np.float32(1)
+    binding = {
+        8: rescale_to_int_8bit_C,
+        16: rescale_to_int_16bit_C,
+        32: rescale_to_int_32bit_C,
+    }[bits]
+    return binding(
+        np.require(data, requirements=["C", "A"]), input_min, input_max, factor
+    )

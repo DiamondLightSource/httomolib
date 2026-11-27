@@ -39,3 +39,16 @@ def test_data_reducer(host_data, method, axis):
         assert reduced_data.shape == (180, 1, 160)
     if axis == 2:
         assert reduced_data.shape == (180, 128, 1)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("method", ["mean", "median"])
+def test_data_reducer_without_cuda(monkeypatch, method, axis):
+    import httomolib.misc.morph as module
+
+    monkeypatch.setattr(module, "cupy_run", False)
+    data = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
+    result = module.data_reducer(data, axis=axis, method=method)
+    expected = getattr(np, method)(data, axis=axis, keepdims=True).astype(np.float32)
+    np.testing.assert_array_equal(result, expected)
+    assert result.dtype == np.float32 and result.flags.c_contiguous

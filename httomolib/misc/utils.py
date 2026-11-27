@@ -60,8 +60,12 @@ def data_checker(
     Returns
     -------
     np.ndarray
-        Returns corrected Numpy array.
+        Returns corrected NumPy data. Writable contiguous input can be corrected
+        in place; strided, unaligned or read-only inputs may return a new array.
     """
+    if not isinstance(data, np.ndarray):
+        raise TypeError("data must be a NumPy array")
+    __check_if_data_3D_array(data, "data_checker")
     if data.dtype not in ["uint16", "float32"]:
         raise ValueError(
             "The input data of `uint16` and `float32` data types is accepted only."
@@ -91,9 +95,10 @@ def __naninfs_check(
     """
     This function corrects for NaN's, +-Inf's in the input data, corrects it and then prints the warnings if verbosity is enabled.
     """
-    if_nans_infs_present = check_nans_infs_32bit_float_data_C(
-        np.asarray(data, order="C")
-    )
+    # The C function corrects in place. Return the working copy if conversion
+    # is needed for strided, unaligned or read-only inputs.
+    data = np.require(data, requirements=["C", "A", "W"])
+    if_nans_infs_present = check_nans_infs_32bit_float_data_C(data)
     if np.max(if_nans_infs_present) == 1:
         if verbosity:
             print(
@@ -118,9 +123,13 @@ def __zeros_check(
         nonzero_elements_total *= tot_elements_mult
 
     if data.dtype == "uint16":
-        zeros_counted = count_zeros_16bit_data_C(np.asarray(data, order="C"))
+        zeros_counted = count_zeros_16bit_data_C(
+            np.require(data, requirements=["C", "A"])
+        )
     else:
-        zeros_counted = count_zeros_32bit_float_data_C(np.asarray(data, order="C"))
+        zeros_counted = count_zeros_32bit_float_data_C(
+            np.require(data, requirements=["C", "A"])
+        )
 
     zero_elements_total = int(zeros_counted[0])
 
@@ -141,6 +150,7 @@ def __check_variable_type(
     literals: list,
     methods_name: str,
 ):
+    expected_datatype = list(expected_datatype)
     datatype_int_extended = [np.int8, np.int16, np.int32, np.int64]
     datatype_float_extended = [np.float16, np.float32, np.float64]
     if int in expected_datatype:
@@ -160,6 +170,8 @@ def __check_variable_type(
 
 
 def __check_if_data_3D_array(data, methods_name: str):
+    if not hasattr(data, "ndim") or not hasattr(data, "shape"):
+        raise TypeError(f"The input data for {methods_name} must be an array")
     if data.ndim == 3:
         if 0 in data.shape:
             err_str = f"The length of one of input data dimensions of method '{methods_name}' is equal to zero."
@@ -171,6 +183,8 @@ def __check_if_data_3D_array(data, methods_name: str):
 
 
 def __check_if_data_correct_type(data, accepted_type: list, methods_name: str):
+    if not hasattr(data, "dtype"):
+        raise TypeError(f"The input data for {methods_name} must be an array")
     if data.dtype not in accepted_type:
         err_str = f"The input data type of method '{methods_name}' must be of {accepted_type}."
         raise ValueError(err_str)

@@ -1,0 +1,8 @@
+# Runtime requirements and test tools for installed-wheel CI; no CUDA packages.
+numpy>=2
+scipy
+pillow
+scikit-image
+aiofiles
+pytest
+pytest-mock

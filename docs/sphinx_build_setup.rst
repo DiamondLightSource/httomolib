@@ -1,38 +1,45 @@
-===================================
-How to build the html pages locally
-===================================
-
-Create a conda environment
+Building the documentation
 ==========================
 
-Setup a new conda environment using the requirements file docs/source/doc-conda-requirements.yml
-If you are using a diamond computer you can load python into your path to do this.
+Create or update the documentation environment from the repository root::
 
-    >>> module load python
-    >>> conda env create --prefix /path/to/env/doc-env --file /path/to/httomolib/docs/source/doc-conda-requirements.yml
+    conda env create -f docs/source/doc-conda-requirements.yml
+    conda activate httomolib-docs
+
+For an existing environment::
+
+    conda env update -f docs/source/doc-conda-requirements.yml --prune
+
+The environment contains the documentation tools. Installing the library is not
+required to render the documentation: optional scientific imports are mocked in
+``conf.py``. Dependency ranges target Sphinx 9 and Sphinx Book Theme 1.4.
+Notebook rendering uses nbsphinx and Pandoc. Notebook
+execution is disabled during builds; install the validation extra and execute
+notebooks separately to refresh their saved figures and numerical outputs.
+
+Generate the API pages and build HTML::
+
+    bash docs/sphinx-build.sh
+
+Open ``docs/build/index.html`` in a browser. An optional first argument selects
+a different output directory. The script stops on errors and treats Sphinx
+warnings as failures. It updates generated API pages without deleting the
+source or build directories. CI uses the same script.
 
 
-Update API documentation and build
-==================================
+Documentation structure
+------------------------
 
-While inside your virtual environment, run the sphinx-build.sh script.
+Documentation covers installation, workflows, method guides, the API,
+validation, benchmarks, references and figure generation. ``method_guides.json`` maps every public
+method to its guide; the build checks coverage and adds API-to-guide links.
 
-    >>> conda activate /path/to/env/doc-env
-    >>> source /path/to/httomolib/docs/sphinx-build.sh
+Refresh examples before building::
 
-The script will:
+    python -m pip install -e '.[validation]'
+    OMP_NUM_THREADS=4 python -m pytest --nbmake --nbmake-timeout=600 --overwrite docs/source/validation
+    OMP_NUM_THREADS=4 python -m pytest --nbmake --nbmake-timeout=600 --overwrite docs/source/benchmarks
+    python docs/source/scripts/methods_to_generate_images.py
 
-1. Remove previous api and build directories.
-2. Generate current httomolib api files
-3. Run a python script to add yaml file downloads for every function for every module rst file.
-4. Run sphinx to create html documentation pages in docs/build.
-
-You can view the completed pages by opening the httomolib/docs/build/index.html page inside a browser.
-
-To conclude
-===========
-
-When you have finished, you can deactivate the virtual environment and remove python from your path.
-
-    >>> conda deactivate
-    >>> module unload python
+The numerical environment must contain the compiled CPU extension. Documentation
+CI uses mocked scientific imports and renders saved notebook outputs only.

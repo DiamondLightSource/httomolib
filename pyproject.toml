@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77,<78", "wheel", "setuptools-git-versioning", "cython", "numpy"]
+requires = ["setuptools>=77,<78", "wheel", "setuptools-git-versioning", "cython>=3", "numpy"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
@@ -14,7 +14,7 @@ packages = ["httomolib",
 httomolib = [
     "misc/*.ttf",
     "core/*.pyx",
-]            
+]
 
 [tool.setuptools-git-versioning]
 enabled = true
@@ -33,7 +33,7 @@ authors = [
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "Programming Language :: Python :: 3.12",    
+    "Programming Language :: Python :: 3.12",
 ]
 requires-python = ">=3.12"
 dynamic = ["version"]
@@ -46,15 +46,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+validation = ["pytest", "nbmake", "ipykernel", "matplotlib"]
 dev = [
   "pytest",
   "pytest-cov",
   "pytest-xdist",
   "pytest-mock",
-  "flake8",
-  "pyproject-flake8",
-  "pydocstyle",
-  "toml",
+  "ruff==0.15.0",
+  "black==26.1.0",
+  "pre-commit==4.5.1",
   "imageio",
   "setuptools-git-versioning",
 ]
@@ -65,8 +65,8 @@ dev = [
 [tool.pytest.ini_options]
 minversion = "6.0"
 addopts = [
-   "-vv", 
-   "-ra", 
+   "-vv",
+   "-ra",
    "-q",
    "--tb=native",
 ]
@@ -93,25 +93,38 @@ source = [
 # Ignore missing stubs for modules we use
 ignore_missing_imports = true
 
-[tool.isort]
-profile = "black"
-float_to_top = true
+# Share the companion library's formatter/linter versions and rule scope.
+[tool.black]
+line-length = 88
+target-version = ["py312"]
+required-version = "26.1.0"
+include = '\.pyi?$'
+force-exclude = '/(build|dist|\.virtual_documents|\.vscode)/'
 
-[tool.pydocstyle]
-convention = "google"
-add-ignore = [
-    "D100", # Ignore missing docstrings in public modules
-    "D104", # Ignore missing docstrings in public packages
-    "D418", # Ignore missing docstrings in dunder methods; See: https://github.com/PyCQA/pydocstyle/issues/525
-]
+[tool.ruff]
+required-version = "==0.15.0"
+target-version = "py312"
+line-length = 88
+extend-exclude = ["build", "dist", ".virtual_documents", ".vscode", "*.ipynb"]
+force-exclude = true
 
-[tool.flake8]
-# Make flake8 respect black's line length (default 88),
-max-line-length = 88
-extend-ignore = [
-    "E203",  
-    "F811"  
-]
-per-file-ignores = [
-    "*pyi:E302"
-]
+[tool.ruff.lint]
+select = ["F", "E4", "E7", "E9"]
+
+[tool.ruff.lint.per-file-ignores]
+# Public exports intentionally use each module's __all__ list.
+"httomolib/__init__.py" = ["F403"]
+# The standalone figure generator adds the source checkout to sys.path.
+"docs/source/scripts/methods_to_generate_images.py" = ["E402"]
+
+[tool.cibuildwheel]
+build = "cp312-manylinux_x86_64 cp313-manylinux_x86_64 cp314-manylinux_x86_64"
+# Tests are copied out of the source tree to exercise the installed wheel.
+test-sources = ["tests"]
+test-requires = ["pytest", "pytest-mock"]
+test-command = 'python -m pytest tests --import-mode=importlib -o addopts="-ra --tb=short"'
+environment = { OMP_NUM_THREADS = "2" }
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64"]
+manylinux-x86_64-image = "manylinux_2_28"
