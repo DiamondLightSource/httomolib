@@ -1,0 +1,35 @@
+{
+  "environment": {
+    "python": "3.14.7",
+    "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+    "cpu": "x86_64",
+    "logical_cpus": 16,
+    "omp_num_threads": "4",
+    "packages": {
+      "httomolib": "3.1.1.post15+git.e092725a.dirty",
+      "numpy": "2.4.6",
+      "scipy": "1.17.1",
+      "matplotlib": "3.11.1"
+    },
+    "git_revision": "cd14fb784830857fd8713cbdb7e75191fb9a1d16",
+    "working_tree_modified": true,
+    "backend": "NumPy/SciPy + CPU C/OpenMP"
+  },
+  "seed": 7,
+  "shape": [
+    12,
+    64,
+    80
+  ],
+  "source": "synthetic_acquisition; noiseless calibration and seeded Poisson example",
+  "figures": [
+    "blending.png",
+    "export.png",
+    "inspection.png",
+    "normalisation.png",
+    "phase.png",
+    "reduction.png",
+    "rescaling.png",
+    "segmentation.png"
+  ]
+}
