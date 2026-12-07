@@ -51,7 +51,7 @@ def binary_thresholding(
     foreground : bool, optional
         Get the foreground, otherwise background.
     axis : int, optional
-        Specify the axis to use to slice the data (if data is the 3D array).
+        Retained for compatibility. Thresholding, including Otsu, is global.
 
     Returns
     -------
@@ -62,13 +62,8 @@ def binary_thresholding(
     # initialising output mask
     mask = np.zeros(np.shape(data), dtype=np.uint8)
 
-    data_full_shape = np.shape(data)
-    if data.ndim == 3:
-        slice_dim_size = data_full_shape[axis]
-        for _ in range(slice_dim_size):
-            _get_mask(data, mask, val_intensity, otsu, foreground)
-    else:
-        _get_mask(data, mask, val_intensity, otsu, foreground)
+    # Preserve the established global threshold, evaluating it only once.
+    _get_mask(data, mask, val_intensity, otsu, foreground)
 
     return mask
 

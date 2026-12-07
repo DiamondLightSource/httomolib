@@ -1,0 +1,9 @@
+include httomolib/core/*.h
+include httomolib/core/*.pxd
+include httomolib/core/*.pyx
+include httomolib/core/rescale_to_int.c
+include httomolib/core/dark_flat_field_correction.c
+include httomolib/core/data_check.c
+recursive-include tests *.py *.txt *.npz *.npy
+# Cython generates build/cython/.../modules.c from the .pyx source.
+exclude httomolib/core/modules.c

@@ -1,0 +1,10 @@
+{
+  "httomolib.prep.normalize.dark_flat_field_correction": "reference/methods_list/normalisation/dark_flat_field_correction",
+  "httomolib.prep.phase.paganin_filter": "reference/methods_list/phase/paganin_filter",
+  "httomolib.misc.morph.data_reducer": "reference/methods_list/geometry/data_reducer",
+  "httomolib.misc.blend.seam_blend_stitched_data": "reference/methods_list/geometry/seam_blend_stitched_data",
+  "httomolib.misc.rescale.rescale_to_int": "reference/methods_list/rescale/rescale_to_int",
+  "httomolib.misc.segm.binary_thresholding": "reference/methods_list/segmentation/binary_thresholding",
+  "httomolib.misc.utils.data_checker": "reference/methods_list/utilities/data_checker",
+  "httomolib.misc.images.save_to_images": "reference/methods_list/images/save_to_images"
+}

@@ -1,48 +1,35 @@
-from setuptools import Extension, setup, find_packages
-from Cython.Build import cythonize
-from distutils.command.build import build as build_orig
+"""Build the OpenMP C/Cython extension for all setuptools build commands."""
 
-import numpy
 import platform
 
+import numpy
+from Cython.Build import cythonize
+from setuptools import Extension, setup
+
 if platform.system() == "Windows":
-    extra_compile_args = ["/DWIN32", "/EHsc", "/DBOOST_ALL_NO_LIB", "/openmp"]
+    compile_args = ["/O2", "/openmp"]
+    link_args = []
+elif platform.system() == "Darwin":
+    # Apple's compiler uses the separately installed libomp runtime.
+    compile_args = ["-O2", "-Xpreprocessor", "-fopenmp"]
+    link_args = ["-lomp"]
 else:
-    extra_compile_args = ["-fopenmp", "-O2", "-funsigned-char", "-Wall"]
+    compile_args = ["-O2", "-Wall", "-fopenmp"]
+    link_args = ["-fopenmp"]
 
-
-exts = [
-    Extension(
-        name="httomolib.core.modules",
-        sources=[
-            "httomolib/core/rescale_to_int.c",
-            "httomolib/core/data_check.c",
-            "httomolib/core/modules.pyx",
-        ],
-        include_dirs=["httomolib/core"],
-        extra_compile_args=extra_compile_args,
-        extra_link_args=["-lgomp"],
-    ),
-]
-
-
-class build(build_orig):
-
-    def finalize_options(self):
-        super().finalize_options()
-        for extension in self.distribution.ext_modules:
-            extension.include_dirs.append(numpy.get_include())
-        self.distribution.ext_modules = cythonize(
-            self.distribution.ext_modules, language_level=3
-        )
-
-
+extension = Extension(
+    "httomolib.core.modules",
+    sources=[
+        "httomolib/core/rescale_to_int.c",
+        "httomolib/core/dark_flat_field_correction.c",
+        "httomolib/core/data_check.c",
+        "httomolib/core/modules.pyx",
+    ],
+    include_dirs=[numpy.get_include(), "httomolib/core"],
+    extra_compile_args=compile_args,
+    extra_link_args=link_args,
+)
 setup(
-    name="httomolib",
-    ext_modules=exts,
-    packages=find_packages(),
-    setup_requires=["cython", "numpy"],
+    ext_modules=cythonize([extension], language_level=3, build_dir="build/cython"),
     zip_safe=False,
-    include_package_data=True,
-    cmdclass={"build": build},
 )

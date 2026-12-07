@@ -1,33 +1,88 @@
-name: Upload Python Package to PyPI when `v` is pushed
+name: Publish Python package to PyPI
 
-# Run the workflow whenever a tag beginning with `v` is pushed to any branch
 on:
   push:
-    tags:
-      - v*
+    tags: [v*]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  pypi-publish:
-    name: Publish release to PyPI
+  build:
+    name: Build and validate source distribution
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: python -m pip install build twine
+      - name: Build source distribution
+        run: python -m build --sdist
+      - name: Validate source metadata and README
+        run: python -m twine check --strict dist/*.tar.gz
+      - name: Save validated source distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-distribution
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  linux-wheels:
+    name: Build and test portable Linux wheels
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-distribution
+          path: dist/
+      - name: Install wheel build tools
+        run: python -m pip install cibuildwheel==4.3.5 twine
+      - name: Build and test wheels from the validated source archive
+        run: python -m cibuildwheel --platform linux --output-dir wheelhouse dist/*.tar.gz
+      - name: Validate wheel metadata
+        run: python -m twine check --strict wheelhouse/*.whl
+      - name: Save validated wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-wheels
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  pypi-publish:
+    name: Publish validated release to PyPI
+    needs: [build, linux-wheels]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'DiamondLightSource/httomolib'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/p/httomolib
     permissions:
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v4
+      - uses: actions/download-artifact@v4
         with:
-          python-version: "3.11"
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install setuptools wheel
-          pip install --upgrade build
-      - name: Build package
-        run: |
-          python -m build --sdist
+          name: source-distribution
+          path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-wheels
+          path: dist/
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

@@ -83,15 +83,19 @@ def save_to_images(
     offset: int
         The offset to start file indexing from, e.g. if offset is 100, images will start at
         00100.tif. This is used when executed in parallel context and only partial data is
-        passed in this run.
+        passed in this run. A single 2D image retains one-based numbering,
+        so its filename index is 1 + offset.
     watermark_vals: tuple, optional
         A tuple with the values that will be written in the image as watermarks. The tuple length must
-        be of the same size as len(data[axis]).
+        match data.shape[axis] for a stack, or contain one value for a 2D image.
     asynchronous: bool
         Perform write operations synchronously or asynchronously.
     bit_depth: int
         The function will rescale the data into 8 or 16 bit, assuming that the input is 32 bit
     """
+
+    if not isinstance(data, np.ndarray):
+        raise TypeError("data must be a NumPy array")
 
     ### Data and parameters checks ###
     methods_name = "save_to_images"
@@ -100,9 +104,8 @@ def save_to_images(
         accepted_type=["float64", "float32", "uint8", "uint16", "uint32"],
         methods_name=methods_name,
     )
-    __check_variable_type(
-        out_dir, [str, pathlib.PosixPath], "out_dir", [], methods_name
-    )
+    if not isinstance(out_dir, (str, os.PathLike)):
+        raise TypeError("out_dir must be a string or path-like object")
     __check_variable_type(subfolder_name, [str], "subfolder_name", [], methods_name)
     __check_variable_type(axis, [int], "axis", [], methods_name)
     __check_variable_type(
@@ -120,6 +123,21 @@ def save_to_images(
     __check_variable_type(asynchronous, [bool], "asynchronous", [], methods_name)
     __check_variable_type(bit_depth, [int], "bit_depth", [8, 16, 32], methods_name)
     ###################################
+    if data.ndim not in (2, 3) or data.size == 0:
+        raise ValueError("data must be a nonempty 2D or 3D array")
+    if offset < 0:
+        raise ValueError("offset must be nonnegative")
+    if not 0 <= jpeg_quality <= 100:
+        raise ValueError("jpeg_quality must be between 0 and 100")
+    if axis not in (0, 1, 2):
+        raise ValueError("axis must be 0, 1 or 2")
+    if watermark_vals is not None:
+        expected = data.shape[axis] if data.ndim == 3 else 1
+        if len(watermark_vals) != expected:
+            raise ValueError("watermark_vals must match the number of saved images")
+    # Saving images must not overwrite the caller's NaNs or infinities.
+    if not np.isfinite(data).all():
+        data = np.nan_to_num(data, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
     if bit_depth != 32:
         data = _float32_to_uint16_8(data, bit_depth)
 
@@ -130,12 +148,6 @@ def save_to_images(
             "In order to save the images in jpeg or png format, the data needs to be rescaled to 8 bit first, please use the 'rescale_to_int' function"
         )
 
-    if watermark_vals is not None and data.ndim > 2:
-        # check the length of the tuple and the data slicing dim
-        if len(watermark_vals) != len(data[axis]):
-            raise ValueError(
-                "The length of the watermark_vals tuple should be the same as the length of data's slicing axis"
-            )
     fill_val = np.min(data)
     stroke_val = np.max(data)
     if data.dtype in ["uint8", "uint16", "uint32"]:
@@ -152,7 +164,7 @@ def save_to_images(
         # async task queue - we push our tasks for every 2D image here
         queue = asyncio.Queue()
 
-    data = np.nan_to_num(data, copy=False, nan=0.0, posinf=0, neginf=0)
+    watermark_jobs = []
 
     if data.ndim == 3:
         slice_dim_size = np.shape(data)[axis]
@@ -190,15 +202,18 @@ def save_to_images(
                     dec_points = __find_decimals(watermark_vals[idx])
                     string_to_format = "." + str(dec_points) + "f"
                     formatted_string = format(watermark_vals[idx], string_to_format)
-                _add_watermark(
-                    filepath_name,
-                    formatted_string,
-                    fill_val,
-                    stroke_val,
+                watermark_jobs.append(
+                    (
+                        filepath_name,
+                        formatted_string,
+                        fill_val,
+                        stroke_val,
+                        jpeg_quality,
+                    )
                 )
 
     else:
-        filename = f"{1:05d}.{file_format}"
+        filename = f"{1 + offset:05d}.{file_format}"
         filepath_name = os.path.join(path_to_images_dir, f"{filename}")
 
         if asynchronous:
@@ -223,16 +238,16 @@ def save_to_images(
                 dec_points = __find_decimals(watermark_vals[0])
                 string_to_format = "." + str(dec_points) + "f"
                 formatted_string = format(watermark_vals[0], string_to_format)
-            _add_watermark(
-                filepath_name,
-                formatted_string,
-                fill_val,
-                stroke_val,
+            watermark_jobs.append(
+                (filepath_name, formatted_string, fill_val, stroke_val, jpeg_quality)
             )
     if asynchronous:
         # Start the event loop to save the images - and wait until it's done
         assert queue is not None
         asyncio.run(_waiting_loop(queue))
+    # All files now exist, including those saved by the asynchronous workers.
+    for job in watermark_jobs:
+        _add_watermark(*job)
 
 
 def _add_watermark(
@@ -240,14 +255,20 @@ def _add_watermark(
     watermark_str: str,
     fill_val: Union[str, float],
     stroke_val: Union[str, float],
+    jpeg_quality: int = 95,
     font_size_perc: int = 4,
     margin_perc: int = 3,
 ):
     """Adding two watermarks, bottom left and bottom right corners"""
-    original_image = Image.open(filepath_name)
+    # Detach the image before overwriting its file (also safe on Windows).
+    with Image.open(filepath_name) as source:
+        image_format = source.format
+        original_image = source.copy()
     draw = ImageDraw.Draw(original_image)
     image_width, image_height = original_image.size  # the image can be a non-square one
-    font_size_relative = int(image_height / 100 * font_size_perc)  # relative to height
+    font_size_relative = max(
+        1, int(image_height / 100 * font_size_perc)
+    )  # relative to height
     margin_relative_w = int(image_width / 100 * margin_perc)
     margin_relative_h = int(image_height / 100 * margin_perc)
 
@@ -280,7 +301,8 @@ def _add_watermark(
         stroke_fill=fill_val,
         font=font,
     )
-    original_image.save(filepath_name)
+    original_image.save(filepath_name, format=image_format, quality=jpeg_quality)
+    original_image.close()
 
 
 async def _save_single_image(data: np.ndarray, quality: float, format: str, path: str):
@@ -317,15 +339,21 @@ async def _waiting_loop(queue) -> None:
         task = asyncio.create_task(_image_save_worker(queue))
         tasks.append(task)
 
-    # Wait until the queue is fully processed.
-    await queue.join()
-
-    # Cancel our worker tasks.
-    for task in tasks:
-        task.cancel()
-
-    # Wait until all worker tasks are cancelled.
-    await asyncio.gather(*tasks, return_exceptions=True)
+    completed = asyncio.create_task(queue.join())
+    try:
+        done, _ = await asyncio.wait(
+            [completed, *tasks], return_when=asyncio.FIRST_COMPLETED
+        )
+        # A failed worker must propagate its exception instead of leaving join()
+        # waiting forever on a queue with unprocessed work.
+        for task in done:
+            if task is not completed:
+                task.result()
+    finally:
+        completed.cancel()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(completed, *tasks, return_exceptions=True)
 
 
 def __find_decimals(value):
@@ -333,19 +361,29 @@ def __find_decimals(value):
 
 
 def _float32_to_uint16_8(data, bit_depth):
-    data = np.asarray(data, dtype=np.float32)
-
+    original = np.asarray(data)
+    with np.errstate(over="ignore", under="ignore"):
+        data = np.asarray(original, dtype=np.float32)
     dmin = data.min()
     dmax = data.max()
 
-    if dmax == dmin:
-        if bit_depth == 8:
-            return np.zeros(data.shape, dtype=np.uint8)
-        else:
-            return np.zeros(data.shape, dtype=np.uint16)
-
-    scaled = (data - dmin) / (dmax - dmin)
-    if bit_depth == 8:
-        return (scaled * 255).round().astype(np.uint8)
+    with np.errstate(over="ignore", invalid="ignore"):
+        span = dmax - dmin
+    if np.isfinite(span) and span > 0:
+        scaled = (data - dmin) / span
     else:
-        return (scaled * 65535).round().astype(np.uint16)
+        # Preserve real contrast if float32 conversion overflows or collapses
+        # distinct float64 values. Normalise magnitude before subtracting so
+        # even a [-float64_max, +float64_max] range stays finite.
+        values = np.asarray(original, dtype=np.float64)
+        low, high = float(values.min()), float(values.max())
+        dtype = np.uint8 if bit_depth == 8 else np.uint16
+        if low == high:
+            return np.zeros(values.shape, dtype=dtype)
+        magnitude = max(abs(low), abs(high))
+        scaled = (values / magnitude - low / magnitude) / (
+            high / magnitude - low / magnitude
+        )
+    maximum = 255 if bit_depth == 8 else 65535
+    dtype = np.uint8 if bit_depth == 8 else np.uint16
+    return np.clip((scaled * maximum).round(), 0, maximum).astype(dtype)
